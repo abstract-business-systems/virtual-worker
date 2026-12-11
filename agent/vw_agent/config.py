@@ -33,6 +33,7 @@ CONFIG = {
     # audio buses (created by ensure_pulse_setup)
     "sink": os.environ.get("VW_SINK", "vw_speaker"),        # meeting audio plays here
     "mic_source": os.environ.get("VW_MIC", "vw_mic"),        # what Chrome uses as mic
+    "browser_path": os.environ.get("VW_BROWSER_PATH", ""),  # e.g. /usr/bin/chromium
     "tts_sink": os.environ.get("VW_TTS_SINK", "vw_tts"),     # TTS plays here -> vw_mic
     # loops
     "screen_interval": _float("VW_SCREEN_INTERVAL", 5.0),    # req 6: ~5s polling

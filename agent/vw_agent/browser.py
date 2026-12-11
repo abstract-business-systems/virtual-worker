@@ -37,13 +37,18 @@ class Browser:
                     args=args + ["--window-size=1920,1080"])
                 print("[browser] using system Google Chrome", flush=True)
             except Exception:
+                # fall back to a system browser (e.g. current Debian chromium,
+                # which Meet accepts) when VW_BROWSER_PATH is set, else bundled
+                sys_path = CONFIG["browser_path"] or None
                 self.ctx = self.pw.chromium.launch_persistent_context(
                     profile, headless=False,
+                    executable_path=sys_path,
                     viewport={"width": 1920, "height": 1080},
                     ignore_default_args=["--enable-automation",
                                          "--no-sandbox"],
                     args=args + ["--window-size=1920,1080"])
-                print("[browser] using bundled chromium", flush=True)
+                print("[browser] using %s" % (sys_path or "bundled chromium"),
+                      flush=True)
             # grant mic/camera like a normal user would have accepted, instead
             # of the detectable --use-fake-ui-for-media-stream flag
             for origin in ("https://meet.google.com", "https://accounts.google.com"):
