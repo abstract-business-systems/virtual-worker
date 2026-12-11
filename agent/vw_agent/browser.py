@@ -210,12 +210,13 @@ class Browser:
         return False
 
     def set_mic(self, unmute):
-        """Toggle the Meet mic so the worker speaks only when asked."""
-        labels = (['button[aria-label*="microphone"]'] if unmute else
-                  ['button[aria-label*="microphone"]'])
+        """Toggle the mic so the worker speaks only when asked.
+        Works on Meet and Teams: try the aria-labelled toggle, then the
+        platform mute shortcut (Meet: ctrl+d, Teams: ctrl+shift+m)."""
         if self.page is None:
             return False
-        for sel in labels:
+        for sel in ('button[aria-label*="microphone"]',
+                    'button[aria-label*="icrophone" i]'):
             try:
                 loc = self.page.locator(sel).first
                 label = loc.get_attribute("aria-label", timeout=2000) or ""
@@ -225,4 +226,13 @@ class Browser:
                     return True
             except Exception:
                 continue
-        return False
+        # keyboard fallback: both platforms use a mute shortcut
+        try:
+            url = self.page.url or ""
+            if "teams.microsoft.com" in url:
+                self.page.keyboard.press("Control+Shift+M")
+            else:
+                self.page.keyboard.press("Control+D")
+            return True
+        except Exception:
+            return False
