@@ -22,7 +22,9 @@ class Browser:
             args = ["--autoplay-policy=no-user-gesture-required",
                     "--no-first-run", "--no-default-browser-check",
                     "--hide-crash-restore-bubble",
-                    "--disable-features=IsolateOrigins"]
+                    "--disable-features=IsolateOrigins",
+                    # anti-bot-detection: look like a normal user browser
+                    "--disable-blink-features=AutomationControlled"]
             profile = CONFIG["browser_profile"]
             try:
                 # Meet blocks outdated browsers: use the system Google Chrome
