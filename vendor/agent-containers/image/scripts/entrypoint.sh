@@ -7,7 +7,7 @@ set -euo pipefail
 log() { echo "[entrypoint] $*"; }
 
 : "${VNC_PORT:=5900}"
-: "${SCREEN_SIZE:=1280x800x24}"
+: "${SCREEN_SIZE:=1920x1200x24}"   # fits a 1920x1080 browser window + title bar
 export DISPLAY=":0"
 
 # Runtime dir for user session services (PipeWire, D-Bus).
