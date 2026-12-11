@@ -15,7 +15,25 @@ See the [5 November checkpoint](docs/autonomous-wrap-up.md) for measured results
 partial Pi acceptance and the exact integration work still pending. These are
 not deployed as a replacement for the worker below.
 
-## Quick start (isolated environment: `ssh abs-worker@localhost`)
+## Quick start (container: `friday` via agent-containers)
+
+Reproducible one-command bring-up on any rootless-podman Linux host.
+The agent-containers platform is vendored in `vendor/agent-containers`
+(update by re-vendoring — never patch):
+
+```bash
+cp deploy/friday.env.example deploy/friday.env   # fill GOOGLE_* + OPENROUTER_API_KEY
+./deploy/friday-container-up.sh
+```
+
+Builds the workstation image (Xvfb desktop, PipeWire audio, pi), creates the
+`friday` container with a persistent volume, ships this repo into it,
+bootstraps (uv frozen sync, Playwright Chromium) and starts the worker.
+Everything (venv, models, browser profile, DB) lives in the volume and
+survives `destroy` + recreate. Process supervision without systemd:
+`deploy/friday-ctl.sh start|stop|status|logs` (run via `ac exec friday`).
+
+## Quick start (host, alternative: `ssh abs-worker@localhost`)
 
 The worker runs directly on this host as the separate Linux user `abs-worker`
 (its own home, credentials, display and audio server — never inside your
