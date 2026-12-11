@@ -321,6 +321,12 @@ class Worker:
                       % exc, flush=True)
                 result = self.browser.join(url)
             self.joined_url = url
+            # join unmuted: the worker speaks as a full participant (its mic
+            # bus is silent unless TTS is playing, so no risk of echo)
+            try:
+                self.browser.set_mic(unmute=True)
+            except Exception:
+                pass
         # register the meeting on the backend so memory is tied to a team
         # (always re-register: a previous demo meeting must not own this one)
         try:
