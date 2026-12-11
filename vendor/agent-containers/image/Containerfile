@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       # desktop control for the agent (keyboard/mouse injection, window mgmt)
       xdotool wmctrl \
       # agent tooling: editors, search, archives, remote, sessions
-      neovim ripgrep fd-find jq fzf tree less \
+      neovim ripgrep fd-find jq fzf tree less espeak-ng \
       tmux htop zip unzip rsync openssh-client bash-completion \
       # scripting glue
       python3 \

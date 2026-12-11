@@ -5,7 +5,7 @@ management CLI + smoke test). Do not patch files here — re-vendor from
 upstream to update.
 
 - Upstream: git@github.com:abstract-business-systems/agent-containers.git
-- Vendored at commit: f3fce15 (2026-12-11)
+- Vendored at commit: 69510e7 (2026-12-11)
 
 To re-vendor:
 
