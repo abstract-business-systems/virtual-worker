@@ -9,3 +9,4 @@ __pycache__/
 # transient debug screenshots / captures
 .pi/
 /*.png
+deploy/friday.env

@@ -1,0 +1,88 @@
+# Workstation image for agent-containers (PLAN.md milestone M0).
+# Debian base: ships real Chromium as a package (Ubuntu's chromium is snap-only,
+# which does not work in containers — see docs/decisions.md D005).
+#
+# Build:
+#   podman build -t localhost/ac-workstation:latest image/
+
+FROM docker.io/library/debian:trixie
+
+ARG NODE_VERSION=22.24.0
+ARG UV_VERSION=0.13.14
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      # headless desktop
+      xvfb openbox x11vnc x11-apps \
+      # browser
+      chromium fonts-liberation \
+      # self-contained virtual audio
+      pipewire pipewire-pulse wireplumber pipewire-bin pulseaudio-utils \
+      # session plumbing
+      dbus dbus-x11 \
+      # desktop control for the agent (keyboard/mouse injection, window mgmt)
+      xdotool wmctrl \
+      # agent tooling: editors, search, archives, remote, sessions
+      neovim ripgrep fd-find jq fzf tree less \
+      tmux htop zip unzip rsync openssh-client bash-completion \
+      # scripting glue
+      python3 \
+      # diagnostics & misc tooling
+      curl ca-certificates git procps xz-utils netpbm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Node.js LTS from the official binary tarball (pinned, no third-party apt repo).
+RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+      -o /tmp/node.tar.xz \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz \
+    && node --version && npm --version
+
+# pi-agent
+RUN npm install -g @earendil-works/pi-coding-agent && pi --version
+
+# uv (pinned) — Python project/venv tooling for agents (installs to /usr/local/bin).
+RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
+      -o /tmp/uv.tar.gz \
+    && tar -xzf /tmp/uv.tar.gz -C /tmp uv-x86_64-unknown-linux-gnu/uv \
+    && mv /tmp/uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv \
+    && rm -rf /tmp/uv.tar.gz /tmp/uv-x86_64-unknown-linux-gnu \
+    && uv --version
+
+# Non-root agent user (home is the persistent volume mount point).
+RUN useradd -m -u 1000 -s /bin/bash agent
+
+# Container-safe Chromium wrapper: /usr/local/bin precedes /usr/bin in PATH,
+# so `chromium` runs with the flags the container needs.
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'exec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage "$@"' \
+      > /usr/local/bin/chromium \
+    && chmod +x /usr/local/bin/chromium
+
+# Debian ships fd as `fdfind`; expose it as `fd`.
+RUN ln -s /usr/bin/fdfind /usr/local/bin/fd
+
+COPY scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+USER agent
+WORKDIR /home/agent
+
+# Default pi settings (copied into a fresh volume on first mount).
+RUN mkdir -p /home/agent/.pi/agent \
+    && printf '%s\n' \
+      '{' \
+      '  "defaultProvider": "openrouter",' \
+      '  "defaultModel": "openai/gpt-6-luna"' \
+      '}' > /home/agent/.pi/agent/settings.json
+
+# Session environment for `podman exec` users (the entrypoint also sets these;
+# exec sessions don't inherit the entrypoint's environment).
+ENV DISPLAY=:0 \
+    XDG_RUNTIME_DIR=/tmp/agent-runtime \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/agent-runtime/bus
+
+EXPOSE 5900
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

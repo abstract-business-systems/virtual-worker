@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# ac — agent-containers manager.
+# Thin wrapper around podman for creating and managing workstation containers.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+ac — manage agent-containers (workstation containers with pi-agent)
+
+Usage:
+  ac <command> [args]
+
+Commands:
+  create <name> [options]     Create a new workstation container (pending: image)
+                                options:
+                                  --env FILE    env file (API keys etc.) passed to container
+                                  --mem LIMIT   memory limit, e.g. 4g
+                                  --cpus N      CPU limit
+  list                         List agent-containers
+  status <name>                Show state, ports and volume for one container
+  start <name>                 Start a stopped container
+  stop <name>                  Stop a running container (data survives)
+  destroy <name> [--purge]     Remove container; add --purge to also remove its volume
+  exec <name> [cmd…]           Run command inside container (default: interactive shell)
+  shell <name>                 Interactive shell inside the container (as the agent user)
+  chat <name>                  Chat with pi inside the container (pending: image)
+  vnc <name> [--print]        Open the container's desktop over VNC in Remmina
+                                (if installed); --print only shows the address
+  copy <name> <src> <dst>       Copy files host <-> container (podman cp syntax)
+  help                         Show this help
+
+Naming convention:
+  container ac-<name>, volume ac-<name>-data — managed resources only.
+EOF
+}
+
+cmd_list() {
+  require_podman
+  local names
+  names="$(list_containers)"
+  if [ -z "$names" ]; then
+    info "no agent-containers (create one with: ac create <name>)"
+    return 0
+  fi
+  printf '%-16s %-10s %-12s %s\n' "NAME" "STATUS" "VNC" "VOLUME"
+  for name in $names; do
+    local c state port vol
+    c="$(ac_container "$name")"
+    state="$(podman container inspect --format '{{.State.Status}}' "$c" 2>/dev/null || echo '?')"
+    port="$(ac_vnc_host_port "$name")"
+    vol="$(podman container inspect --format '{{range .Mounts}}{{.Name}} {{end}}' "$c" 2>/dev/null | tr -d '\n' || true)"
+    printf '%-16s %-10s %-12s %s\n' "$name" "$state" "${port:--}" "${vol:--}"
+  done
+}
+
+cmd_status() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  podman container inspect "$(ac_container "$1")"
+}
+
+cmd_start() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  podman start "$(ac_container "$1")"
+}
+
+cmd_stop() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  podman stop "$(ac_container "$1")"
+}
+
+cmd_destroy() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  local purge=0
+  [ "${2:-}" = "--purge" ] && purge=1
+  local c v
+  c="$(ac_container "$1")"; v="$(ac_volume "$1")"
+  if container_running "$1"; then
+    info "stopping $c first…"
+    podman stop "$c" >/dev/null
+  fi
+  podman rm "$c" >/dev/null
+  info "removed container $c"
+  if [ "$purge" = 1 ]; then
+    if podman volume exists "$v" 2>/dev/null; then
+      podman volume rm "$v" >/dev/null
+      info "purged volume $v (data for '$1' is gone)"
+    fi
+  else
+    info "volume $v kept — data survives; recreate with: ac create $1"
+  fi
+}
+
+cmd_exec() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  local name="$1"; shift
+  podman exec -it "$(ac_container "$name")" "${@:-bash}"
+}
+
+cmd_chat() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  local name="$1"
+  container_running "$name" || die "container '$name' is not running (ac start $name first)"
+  exec podman exec -it "$(ac_container "$name")" pi
+}
+
+cmd_vnc() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  local name="$1" port
+  port="$(ac_vnc_host_port "$name")"
+  [ -n "$port" ] || die "container '$name' has no VNC port published (is it running?)"
+  info "desktop of '$name' is reachable at: vnc://localhost:$port"
+
+  if [ "${2:-}" = "--print" ]; then return 0; fi
+
+  if command -v remmina >/dev/null 2>&1; then
+    info "opening in Remmina…"
+    nohup remmina -c "vnc://localhost:$port" >/dev/null 2>&1 &
+  else
+    info "Remmina not found — use any VNC client: vncviewer localhost:$port"
+  fi
+}
+
+cmd_copy() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  [ $# -ge 3 ] || die "usage: ac copy <name> <src> <dst>  (use ac-<name>:/path for container side)"
+  local name="$1"; shift
+  podman cp "$@"
+}
+
+cmd_create() {
+  require_podman
+  require_name "${1:-}"
+  local name="$1" env_file="" mem="" cpus=""
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --env)  env_file="$2"; shift 2 ;;
+      --mem)  mem="$2"; shift 2 ;;
+      --cpus) cpus="$2"; shift 2 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+  [ -n "$env_file" ] && [ -f "$env_file" ] || true
+
+  if [ -n "$env_file" ] && [ ! -f "$env_file" ]; then
+    die "env file not found: $env_file"
+  fi
+  podman image exists "$AC_IMAGE" 2>/dev/null \
+    || die "workstation image $AC_IMAGE not built — run: podman build -t $AC_IMAGE image/"
+  container_exists "$name" && die "container $(ac_container "$name") already exists (ac destroy $name first?)"
+
+  local c v
+  c="$(ac_container "$name")"; v="$(ac_volume "$name")"
+
+  # Persistent volume for home (survives destroy/rebuild).
+  podman volume exists "$v" 2>/dev/null || podman volume create "$v" >/dev/null
+
+  local run_args=(
+    --name "$c"
+    --hostname "$name"
+    --label ac.name="$name"
+    -d
+    -v "$v:$AC_HOME"
+    -p 127.0.0.1::5900        # dynamic host port, localhost only
+  )
+  [ -n "$env_file" ] && run_args+=(--env-file "$env_file")
+  [ -n "$mem" ]  && run_args+=(--memory "$mem")
+  [ -n "$cpus" ] && run_args+=(--cpus "$cpus")
+
+  podman run "${run_args[@]}" "$AC_IMAGE" >/dev/null
+  sleep 2
+  podman container inspect --format '{{.State.Status}}' "$c" | grep -q running \
+    || { podman logs "$c" | tail -5; podman rm -f "$c" >/dev/null 2>&1 || true; die "container failed to start"; }
+  info "created and started $c"
+  info "chat:   ac chat $name"
+  info "desktop: ac vnc $name"
+}
+
+cmd_shell() {
+  require_podman
+  require_name "${1:-}"; require_container "$1"
+  container_running "$1" || die "container '$1' is not running (ac start $1 first)"
+  exec podman exec -it "$(ac_container "$1")" bash
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    list)          cmd_list "$@" ;;
+    shell)         cmd_shell "$@" ;;
+    status)        cmd_status "$@" ;;
+    start)         cmd_start "$@" ;;
+    stop)          cmd_stop "$@" ;;
+    destroy)       cmd_destroy "$@" ;;
+    exec)          cmd_exec "$@" ;;
+    chat)          cmd_chat "$@" ;;
+    vnc)           cmd_vnc "$@" ;;
+    copy)          cmd_copy "$@" ;;
+    create)        cmd_create "$@" ;;
+    help|-h|--help) usage ;;
+    *)             usage; exit 1 ;;
+  esac
+}
+
+main "$@"
