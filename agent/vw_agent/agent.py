@@ -753,10 +753,9 @@ class Worker:
         threading.Thread(target=synth_worker, daemon=True,
                          name="answer-synth").start()
         with self._lock:
-            try:
-                self.browser.set_mic(unmute=True)
-            except Exception:
-                pass
+            # NOTE: no per-utterance mute toggling — the worker joins unmuted
+            # (join_meeting) and stays a full participant; set_mic from this
+            # audio-loop thread trips Playwright's threading restriction.
             try:
                 spoken_any = False
                 while True:
@@ -786,10 +785,6 @@ class Worker:
             finally:
                 timing["response_finished_at"] = time.monotonic()
                 self._report_latency(question, timing)
-                try:
-                    self.browser.set_mic(unmute=False)
-                except Exception:
-                    pass
 
     def _report_latency(self, question, timing):
         """Emit a one-line trace for a real spoken question/answer cycle.
@@ -885,16 +880,9 @@ class Worker:
         with self._lock:
             print("[agent] speaking: %s" % text, flush=True)
             try:
-                self.browser.set_mic(unmute=True)
-            except Exception:
-                pass
-            try:
                 speak_mod.tts_play(text)
-            finally:
-                try:
-                    self.browser.set_mic(unmute=False)
-                except Exception:
-                    pass
+            except Exception as exc:
+                print("[agent] tts failed: %s" % exc, flush=True)
             self.spoken.append(text)
             self._last_spoken = text
 
