@@ -28,6 +28,16 @@ def _module_loaded(name):
     return name in out
 
 
+def _resolve(kind, wanted):
+    """Resolve a device to its pactl name. PipeWire renames virtual sources
+    (e.g. 'vw_mic' -> 'output.vw_mic'); PulseAudio keeps the original name."""
+    for line in pactl("list", "short", kind).splitlines():
+        name = line.split("\t")[1] if "\t" in line else ""
+        if name == wanted or name.endswith("." + wanted):
+            return name
+    return wanted
+
+
 def ensure_pulse_setup():
     """Create the virtual buses if missing. Safe to call repeatedly."""
     sink, tts_sink, mic = CONFIG["sink"], CONFIG["tts_sink"], CONFIG["mic_source"]
@@ -45,8 +55,9 @@ def ensure_pulse_setup():
               "source_name=%s" % mic, "master=%s.monitor" % tts_sink,
               "source_properties=device.description=VirtualWorker_Mic")
     # make the virtual mic and speaker the defaults for the browser
-    pactl("set-default-source", mic, check=False)
-    pactl("set-default-sink", sink, check=False)
+    # (resolve names: PipeWire renames virtual sources)
+    pactl("set-default-source", _resolve("sources", mic))
+    pactl("set-default-sink", _resolve("sinks", sink))
     time.sleep(0.3)
     return {
         "sink": sink,

@@ -53,7 +53,8 @@ class Browser:
                       flush=True)
             # grant mic/camera like a normal user would have accepted, instead
             # of the detectable --use-fake-ui-for-media-stream flag
-            for origin in ("https://meet.google.com", "https://accounts.google.com"):
+            for origin in ("https://meet.google.com", "https://accounts.google.com",
+                           "https://teams.microsoft.com"):
                 try:
                     self.ctx.grant_permissions(["microphone", "camera"],
                                                origin=origin)
