@@ -11,7 +11,7 @@ This document captures the priorities, decisions, and follow-up work from the
 16 October meeting. It complements the product requirements in
 [`requirements.md`](requirements.md); it does not replace them.
 
-Meeting 2's container-worker priority and estimates are recorded in [`container-worker-notes.md`](container-worker-notes.md).
+Meeting 2's container-worker priority and the sandbox decision, tests and known gaps are recorded in [`container-worker-notes.md`](container-worker-notes.md).
 
 ## Meeting outcome
 

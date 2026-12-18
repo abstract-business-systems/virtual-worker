@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # friday-container-up.sh — one command, reproducible: build the vendored
-# workstation image, (re)create the friday container with secrets, ship this
-# repo into it, bootstrap and start the worker. Idempotent: re-run any time;
-# the persistent volume keeps data across recreations.
+# workstation image + sandbox layer, (re)create the hardened friday container
+# with secrets, ship this repo into it, bootstrap and start the worker.
+# Idempotent: re-run any time; the persistent volume keeps data across recreations.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-AC="$REPO_ROOT/vendor/agent-containers/bin/ac"
 NAME="friday"
-IMAGE="localhost/ac-workstation:latest"
 ENV_FILE="$REPO_ROOT/deploy/friday.env"
 
 log() { printf '==> %s\n' "$*"; }
@@ -18,12 +16,9 @@ if grep -q '^GOOGLE_EMAIL=$' "$ENV_FILE"; then
   log "note: GOOGLE_EMAIL is empty in friday.env — Meet joins will be guest-only until you fill it in"
 fi
 
-log "building image from vendored agent-containers"
-podman build -q -t "$IMAGE" "$REPO_ROOT/vendor/agent-containers/image/" >/dev/null
-
-log "(re)creating container (volume survives)"
-"$AC" destroy "$NAME" >/dev/null 2>&1 || true
-"$AC" create "$NAME" --env "$ENV_FILE" --mem 8g --cpus 4
+log "building and starting the hardened sandbox (see deploy/friday-sandbox.sh)"
+FRIDAY_NAME="$NAME" FRIDAY_ENV="$ENV_FILE" FRIDAY_MEM=8g FRIDAY_CPUS=4 \
+  "$REPO_ROOT/deploy/friday-sandbox.sh" up
 
 log "shipping this repo into the container (excludes .venv, caches)"
 podman exec "ac-$NAME" mkdir -p /home/agent/virtual-worker

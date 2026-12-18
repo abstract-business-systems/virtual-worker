@@ -27,7 +27,9 @@ cp deploy/friday.env.example deploy/friday.env   # fill GOOGLE_* + OPENROUTER_AP
 ```
 
 Builds the workstation image (Xvfb desktop, PipeWire audio, pi), creates the
-`friday` container with a persistent volume, ships this repo into it,
+`friday` container as a hardened sandbox (rootless, read-only root, dropped
+capabilities, LAN/host egress blocked; see
+[`docs/container-worker-notes.md`](docs/container-worker-notes.md)) with a persistent volume, ships this repo into it,
 bootstraps (uv frozen sync, Playwright Chromium) and starts the worker.
 Everything (venv, models, browser profile, DB) lives in the volume and
 survives `destroy` + recreate. Process supervision without systemd:

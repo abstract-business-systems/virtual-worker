@@ -1,0 +1,14 @@
+# Thin layer over the vendored workstation image (never patch vendor/).
+# Adds (1) a window-manager restart loop so an Openbox crash no longer takes the
+# whole container down, and (2) a fail-closed start gate: the worker does not
+# start until the host has installed the egress firewall (see friday-sandbox.sh).
+FROM localhost/ac-workstation:latest
+USER root
+RUN printf '%s\n' '#!/bin/sh' \
+      'while :; do /usr/bin/openbox "$@"; echo "[openbox] exited ($?), restarting" >&2; sleep 1; done' \
+      > /usr/local/bin/openbox \
+    && chmod +x /usr/local/bin/openbox
+COPY gate-entry.sh /usr/local/bin/gate-entry.sh
+RUN chmod +x /usr/local/bin/gate-entry.sh
+USER agent
+ENTRYPOINT ["/usr/local/bin/gate-entry.sh"]
