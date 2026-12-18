@@ -1,11 +1,25 @@
 """Screen change detection (requirement 6): screenshot every ~5s, perceptual
 hash diff, and OCR of the changed frame. Only extracted TEXT is forwarded,
 never the image itself."""
+import os
 import subprocess
 import threading
 import time
 
 from .config import CONFIG
+
+_OCR_ENGINE = None
+_OCR_LOCK = threading.Lock()
+
+
+def _ocr_engine():
+    """One shared RapidOCR instance (building it per call re-loads the models)."""
+    global _OCR_ENGINE
+    with _OCR_LOCK:
+        if _OCR_ENGINE is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _OCR_ENGINE = RapidOCR()
+    return _OCR_ENGINE
 
 
 class ScreenWatcher:
@@ -16,6 +30,8 @@ class ScreenWatcher:
         self._stop = threading.Event()
         self._last_hash = None
         self._last_ocr = None
+        self._last_ocr_at = None
+        self.ocr_min_interval = CONFIG["ocr_min_interval"]
 
     def stop(self):
         self._stop.set()
@@ -23,6 +39,12 @@ class ScreenWatcher:
     def run(self):
         from PIL import Image
         import mss
+        # Background work: yield the CPU to speech recognition and TTS. On Linux
+        # this lowers only this thread (and threads it creates, e.g. OCR workers).
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
+        except Exception:
+            pass
         while not self._stop.is_set():
             try:
                 self.tick(mss)
@@ -36,8 +58,13 @@ class ScreenWatcher:
         h = self.ahash(img)
         if self._last_hash is not None and self._similar(h, self._last_hash):
             return None
+        now = time.monotonic()
+        if (self._last_ocr_at is not None and
+                now - self._last_ocr_at < self.ocr_min_interval):
+            return None   # keep the old hash: the change is picked up later
         changed = self._last_hash is not None
         self._last_hash = h
+        self._last_ocr_at = now
         text = self.ocr(img)
         if changed and text and text != self._last_ocr:
             self._last_ocr = text
@@ -80,8 +107,7 @@ class ScreenWatcher:
         if img_full.size[0] < 400:
             return None
         try:
-            from rapidocr_onnxruntime import RapidOCR
-            ocr = RapidOCR()
+            ocr = _ocr_engine()
             rgb = img_full.convert("RGB")
             result, _ = ocr(__import__("numpy").array(rgb))
             if not result:

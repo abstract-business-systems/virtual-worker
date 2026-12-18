@@ -19,6 +19,11 @@ def _float(name, default):
 CONFIG = {
     # identity / behavior
     "wake_name": os.environ.get("VW_NAME", "Alex"),
+    # spoken once right after joining so people know the worker is ready;
+    # {name} is the wake name. Set VW_GREETING="" to disable.
+    "greeting": os.environ.get(
+        "VW_GREETING",
+        "Hi, I'm {name}, your virtual worker, and I'm ready. Just say my name."),
     "operator_name": os.environ.get("VW_OPERATOR_NAME", "Operator"),
     "browser_profile": os.environ.get("VW_BROWSER_PROFILE",
                                       os.path.expanduser("~/.browser-profile")),
@@ -38,6 +43,9 @@ CONFIG = {
     # loops
     "screen_interval": _float("VW_SCREEN_INTERVAL", 5.0),    # req 6: ~5s polling
     "screen_diff_threshold": _float("VW_SCREEN_DIFF", 0.02),
+    # OCR of a 1080p frame costs ~10-25 CPU-seconds; a live call changes the
+    # screen constantly, so cap how often it may run (it starves STT/TTS).
+    "ocr_min_interval": _float("VW_OCR_MIN_INTERVAL", 30.0),
     "stt_sample_rate": _int("VW_STT_RATE", 16000),
     "stt_window_max": _float("VW_STT_WINDOW_MAX", 12.0),
     "stt_silence": _float("VW_STT_SILENCE", 0.5),

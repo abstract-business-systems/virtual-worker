@@ -13,6 +13,11 @@
 # Egress: internet allowed; RFC1918/link-local/CGNAT/loopback ranges blocked
 # (except DNS resolvers). The firewall is installed from the host into the
 # container's network namespace, so the worker never holds NET_ADMIN.
+#
+# Runtime: FRIDAY_RUNTIME=podman (default, local rootless) or docker (cloud host).
+# Docker: a dedicated bridge network, a seccomp profile that allows the user-
+# namespace syscalls Chromium's sandbox needs, and the egress block installed as
+# host iptables rules (DOCKER-USER/INPUT) BEFORE the container exists.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,16 +27,56 @@ BASE_IMAGE="localhost/ac-workstation:latest"
 IMAGE="localhost/friday-sandbox:latest"
 ENV_FILE="${FRIDAY_ENV:-$REPO_ROOT/deploy/friday.env}"
 MEM="${FRIDAY_MEM:-8g}"; CPUS="${FRIDAY_CPUS:-4}"
+RT="${FRIDAY_RUNTIME:-podman}"
+DOCKER_NET="vwnet"; DOCKER_BR="vwbr0"; DOCKER_SUBNET="172.30.0.0/24"
+PRIV_RANGES="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,127.0.0.0/8"
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'friday-sandbox: %s\n' "$*" >&2; exit 1; }
 
+docker_firewall() {
+  # Host-side rules keyed on the worker bridge. Idempotent; installed before run.
+  local sudo=""; [ "$(id -u)" = 0 ] || sudo="sudo"
+  $RT network inspect "$DOCKER_NET" >/dev/null 2>&1 || \
+    $RT network create --subnet "$DOCKER_SUBNET" -o com.docker.network.bridge.name="$DOCKER_BR" "$DOCKER_NET" >/dev/null
+  if ! $sudo iptables -S DOCKER-USER 2>/dev/null | grep -q vwfw; then
+    local r p
+    $sudo iptables -I DOCKER-USER -i "$DOCKER_BR" -d "$PRIV_RANGES" -m comment --comment vwfw -j REJECT
+    for r in $(awk '/^nameserver/{print $2}' /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null | grep -E '^[0-9.]+$' | sort -u | grep -v '^127\.'); do
+      for p in udp tcp; do
+        $sudo iptables -I DOCKER-USER -i "$DOCKER_BR" -d "$r" -p $p --dport 53 -m comment --comment vwfw -j ACCEPT
+      done
+    done
+    $sudo iptables -I INPUT -i "$DOCKER_BR" -m comment --comment vwfw -j DROP
+    $sudo iptables -I INPUT -i "$DOCKER_BR" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment vwfw -j ACCEPT
+  fi
+  $sudo iptables -S DOCKER-USER | grep -q vwfw || die "firewall not present after install"
+}
+
+docker_seccomp() {
+  # Docker's default profile + the userns syscalls Chromium's sandbox needs.
+  local f="${XDG_CACHE_HOME:-$HOME/.cache}/friday-seccomp.json"
+  if [ ! -s "$f" ]; then
+    mkdir -p "$(dirname "$f")"
+    curl -sfL https://raw.githubusercontent.com/moby/profiles/main/seccomp/default.json \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); d["syscalls"].append({"names":["clone","unshare","setns"],"action":"SCMP_ACT_ALLOW"}); json.dump(d,open(sys.argv[1],"w"))' "$f" \
+      || { rm -f "$f"; die "could not build seccomp profile"; }
+  fi
+  printf '%s' "$f"
+}
+
 apply_firewall() {
+  if [ "$RT" = docker ]; then
+    docker_firewall
+    $RT exec "$C" touch /tmp/.vw-fw-ready
+    log "firewall present; worker released"
+    return
+  fi
   local pid ns dns="" rules
-  pid="$(podman inspect "$C" --format '{{.State.Pid}}')"
+  pid="$($RT inspect "$C" --format '{{.State.Pid}}')"
   [ "$pid" -gt 0 ] || die "$C is not running"
   # DNS resolvers as the container sees them (pasta forwarder + host resolvers)
-  ns="$(podman exec "$C" awk '/^nameserver/{print $2}' /etc/resolv.conf | grep -E '^[0-9.]+$' | paste -sd, -)"
+  ns="$($RT exec "$C" awk '/^nameserver/{print $2}' /etc/resolv.conf | grep -E '^[0-9.]+$' | paste -sd, -)"
   if [ -n "$ns" ]; then
     dns="ip daddr { $ns } udp dport 53 accept
     ip daddr { $ns } tcp dport 53 accept"
@@ -52,24 +97,29 @@ table inet vwfw {
     || die "failed to install firewall"
   podman unshare nsenter -t "$pid" -n -- nft list table inet vwfw >/dev/null \
     || die "firewall not present after install"
-  podman exec "$C" touch /tmp/.vw-fw-ready
+  $RT exec "$C" touch /tmp/.vw-fw-ready
   log "firewall installed; worker released"
 }
 
 cmd_up() {
   [ -f "$ENV_FILE" ] || die "missing $ENV_FILE (copy deploy/friday.env.example)"
   log "building base image (vendored) and sandbox layer"
-  podman build -q -t "$BASE_IMAGE" "$REPO_ROOT/vendor/agent-containers/image/" >/dev/null
-  podman build -q -t "$IMAGE" "$REPO_ROOT/deploy/sandbox/" >/dev/null
-  podman container exists "$C" && { log "removing old container (volume $VOL kept)"; podman rm -f "$C" >/dev/null; }
-  podman volume exists "$VOL" || podman volume create "$VOL" >/dev/null
-  log "creating hardened container $C"
-  podman run -d --name "$C" --hostname "$NAME" --label ac.name="$NAME" \
+  $RT build -q -f "$REPO_ROOT/vendor/agent-containers/image/Containerfile" -t "$BASE_IMAGE" "$REPO_ROOT/vendor/agent-containers/image/" >/dev/null
+  $RT build -q -f "$REPO_ROOT/deploy/sandbox/Containerfile" -t "$IMAGE" "$REPO_ROOT/deploy/sandbox/" >/dev/null
+  $RT inspect "$C" >/dev/null 2>&1 && { log "removing old container (volume $VOL kept)"; $RT rm -f "$C" >/dev/null; }
+  $RT volume inspect "$VOL" >/dev/null 2>&1 || $RT volume create "$VOL" >/dev/null
+  local netargs=(--network pasta)
+  if [ "$RT" = docker ]; then
+    docker_firewall   # before the container exists: fail-closed
+    netargs=(--network "$DOCKER_NET" --security-opt "seccomp=$(docker_seccomp)")
+  fi
+  log "creating hardened container $C ($RT)"
+  $RT run -d --name "$C" --hostname "$NAME" --label ac.name="$NAME" \
     --read-only --cap-drop=ALL --cap-add=SYS_CHROOT \
     --security-opt no-new-privileges \
     --pids-limit 2048 --memory "$MEM" --cpus "$CPUS" --shm-size 2g \
     --tmpfs /tmp:rw,size=1g,mode=1777 \
-    --network pasta \
+    "${netargs[@]}" \
     -v "$VOL:/home/agent" -p 127.0.0.1::5900 \
     --env-file "$ENV_FILE" "$IMAGE" >/dev/null
   sleep 1
@@ -78,8 +128,8 @@ cmd_up() {
 }
 
 cmd_start() {
-  podman container exists "$C" || die "no container $C (run: $0 up)"
-  podman start "$C" >/dev/null
+  $RT inspect "$C" >/dev/null 2>&1 || die "no container $C (run: $0 up)"
+  $RT start "$C" >/dev/null
   sleep 1
   apply_firewall
   wait_up
@@ -87,14 +137,14 @@ cmd_start() {
 
 wait_up() {
   for _ in $(seq 1 30); do
-    podman exec "$C" pgrep -x Xvfb >/dev/null 2>&1 && { log "desktop up (vnc: $(podman port "$C" 5900 2>/dev/null | head -1))"; return 0; }
+    $RT exec "$C" pgrep -x Xvfb >/dev/null 2>&1 && { log "desktop up (vnc: $($RT port "$C" 5900 2>/dev/null | head -1))"; return 0; }
     sleep 1
   done
-  podman logs --tail 20 "$C" >&2; die "workstation did not come up"
+  $RT logs --tail 20 "$C" >&2; die "workstation did not come up"
 }
 
 cmd_check() {
-  podman exec -i "$C" bash -s <<'IN'
+  $RT exec -i "$C" bash -s <<'IN'
 pass=0; fail=0
 ok()  { printf '  PASS  %s\n' "$1"; pass=$((pass+1)); }
 bad() { printf '  FAIL  %s\n' "$1"; fail=$((fail+1)); }
@@ -104,7 +154,7 @@ echo "identity / privileges"
 [ "$(id -u)" != 0 ] && ok "runs as non-root (uid $(id -u))" || bad "running as root"
 # SYS_CHROOT (0x40000) is the single capability kept: Chromium's sandbox needs it
 [ "$(grep CapBnd /proc/self/status | awk '{print $2}')" = 0000000000040000 ] && ok "capability bounding set = SYS_CHROOT only" || bad "unexpected capability bounding set"
-[ "$(grep CapEff /proc/self/status | awk '{print $2}')" = 0000000000040000 ] && ok "effective capabilities = SYS_CHROOT only" || bad "unexpected effective capabilities"
+case "$(grep CapEff /proc/self/status | awk '{print $2}')" in 0000000000040000|0000000000000000) ok "effective capabilities within SYS_CHROOT";; *) bad "unexpected effective capabilities";; esac
 grep -q 'NoNewPrivs:.1' /proc/self/status && ok "no-new-privileges set" || bad "no-new-privileges not set"
 touch /usr/x 2>/dev/null && bad "root filesystem writable" || ok "root filesystem read-only"
 [ -S /var/run/docker.sock ] || [ -S /run/podman/podman.sock ] && bad "container socket visible" || ok "no container socket"
@@ -135,7 +185,7 @@ IN
 
 cmd_stress() {
   # Resource-limit and escape-attempt tests. Run from inside as the worker.
-  podman exec -i "$C" bash -s <<'IN'
+  $RT exec -i "$C" bash -s <<'IN'
 r() { printf '  %-52s %s\n' "$1" "$2"; }
 echo "resource limits"
 # fork bomb, bounded by pids-limit; report how many processes it managed
@@ -183,7 +233,7 @@ IN
 }
 
 case "${1:-}" in
-  up) cmd_up ;; start) cmd_start ;; stop) podman stop "$C" >/dev/null && log "stopped $C" ;;
+  up) cmd_up ;; start) cmd_start ;; stop) $RT stop "$C" >/dev/null && log "stopped $C" ;;
   check) cmd_check ;; stress) cmd_stress ;;
   *) echo "usage: $0 up|start|stop|check|stress" >&2; exit 1 ;;
 esac

@@ -13,6 +13,7 @@ real Google account. The real flow uses the same path once joined via Meet.
 import os
 import queue
 import tempfile
+import re
 import threading
 import time
 import traceback
@@ -308,6 +309,19 @@ class Worker:
 
     # ---- meeting join (requirement 1): vision-driven ---------------------------
     def join_meeting(self, url):
+        # register the meeting on the backend BEFORE joining, so transcript and
+        # screen text captured while joining / in the lobby are not dropped.
+        # Memory is tied to a team; always re-register (a previous demo meeting
+        # must not own this one).
+        try:
+            team = CONFIG.get("team") or "Product"
+            platform = "teams" if "teams.microsoft.com" in url else "meet"
+            data = self.client.request({"type": "meeting.start",
+                                        "platform": platform, "url": url,
+                                        "team": team})
+            self.meeting_id = data.get("meeting_id")
+        except Exception as exc:
+            print("[agent] meeting.start failed: %s" % exc, flush=True)
         if url.startswith("demo://"):
             # scripted demo meeting: no real browser navigation
             self.joined_url = url
@@ -327,18 +341,25 @@ class Worker:
                 self.browser.set_mic(unmute=True)
             except Exception:
                 pass
-        # register the meeting on the backend so memory is tied to a team
-        # (always re-register: a previous demo meeting must not own this one)
-        try:
-            team = CONFIG.get("team") or "Product"
-            platform = "teams" if "teams.microsoft.com" in url else "meet"
-            data = self.client.request({"type": "meeting.start",
-                                        "platform": platform, "url": url,
-                                        "team": team})
-            self.meeting_id = data.get("meeting_id")
-        except Exception as exc:
-            print("[agent] meeting.start failed: %s" % exc, flush=True)
+            self._greet_async()
         return {"joined": self.joined_url}
+
+    _GREET_DELAY = 1.5   # let the mic unmute settle before speaking
+
+    def _greet_async(self):
+        """Introduce the worker in one short sentence right after joining, so
+        people know it is ready. Runs in a thread: `vw join` returns at once."""
+        text = (CONFIG.get("greeting") or "").format(name=CONFIG["wake_name"])
+        if not text:
+            return
+
+        def run():
+            time.sleep(self._GREET_DELAY)
+            try:
+                self.say(text, once_key="greet:%s" % (self.meeting_id,))
+            except Exception as exc:
+                print("[agent] greeting failed: %s" % exc, flush=True)
+        threading.Thread(target=run, daemon=True, name="greet").start()
 
     def _vision_join(self, url, max_steps=18):
         """Look at the screen, decide, act, repeat - until in the meeting."""
@@ -568,7 +589,26 @@ class Worker:
         "create", "join", "leave", "drop", "remember", "note", "take a note",
         "show me", "type", "press", "play", "stop", "start", "set",
         "calculate", "convert", "translate", "download", "screenshot",
-        "summarize", "summarise", "email", "send", "mute", "unmute")
+        "summarize", "summarise", "email", "send", "mute", "unmute",
+        "turn", "scroll", "refresh", "reload", "navigate", "switch", "share",
+        "pause", "resume", "launch", "run", "save", "copy", "paste",
+        "enable", "disable", "read", "pull up", "bring up")
+
+    # politeness prefixes that must not hide the verb ("please open ...")
+    _POLITE_RE = re.compile(
+        r"^(?:please|can you|could you|would you|will you|hey|hi|ok|okay)\b[\s,.]*")
+
+    @classmethod
+    def _is_action(cls, low):
+        """True when the utterance is a computer/action command (after peeling
+        politeness prefixes) and therefore needs the agentic brain."""
+        low = low.strip().lstrip(",. ")
+        while True:
+            m = cls._POLITE_RE.match(low)
+            if not m or not m.end():
+                break
+            low = low[m.end():]
+        return low.startswith(cls._COMMAND_STARTS)
 
     _QUESTION_STARTS = (
         "what", "when", "who", "where", "why", "how", "did", "is", "are",
@@ -590,16 +630,15 @@ class Worker:
             if parsed:
                 self._maybe_reminder(command)
                 return
-        if low.startswith(self._COMMAND_STARTS):
+        if self._is_action(low):
             self._dispatch_to_brain(command)
             return
-        if low.startswith(self._QUESTION_STARTS) or "?" in command:
-            self._armed_until = 0.0
-            self._last_wake_ts = time.time()
-            self._answer_question(command, timing)
-            return
-        # ambiguous: let the brain decide (it can still just answer)
-        self._dispatch_to_brain(command)
+        # questions, greetings and chit-chat: the fast streaming answer path.
+        # (Sending these to the agentic brain made the worker say "One moment"
+        # and then ramble about not finishing a task that never existed.)
+        self._armed_until = 0.0
+        self._last_wake_ts = time.time()
+        self._answer_question(command, timing)
 
     def _dispatch_to_brain(self, command):
         import random

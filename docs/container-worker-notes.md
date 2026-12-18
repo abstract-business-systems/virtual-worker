@@ -64,3 +64,7 @@ It exited on 14 December (exit 135) when Openbox received signal 7 (SIGBUS); the
 - **Nested containers** are not possible in this sandbox.
 - **VNC** has no password; any local process on the host can connect to the published loopback port.
 - **Escape attempts** were basic. This is a sandbox for a trusted-but-fallible worker, not a proof against a determined kernel exploit.
+
+## AWS + Docker test (18 December)
+
+The same sandbox ran under Docker on a throwaway EC2 host and joined a live Teams meeting as a guest. Findings, fixes and open items: [`aws-docker-teams-test.md`](aws-docker-teams-test.md) (one-page summary for managers: [`aws-docker-teams-test-summary.pdf`](aws-docker-teams-test-summary.pdf)).

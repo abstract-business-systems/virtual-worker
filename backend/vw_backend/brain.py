@@ -141,6 +141,15 @@ SUMMARY_PERSONA = (
 )
 
 
+
+def _msg_text(data):
+    """Assistant text from a chat-completions reply. Providers sometimes return
+    content=null (refusal, tool call, empty generation) or a list of parts."""
+    content = (data["choices"][0].get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return (content or "").strip()
+
 class Brain:
     def __init__(self, backend=None, model=None, pi_bin=None, pi_model=None,
                  vision_model=None):
@@ -201,7 +210,7 @@ class Brain:
         )
         with urllib.request.urlopen(req, timeout=90) as resp:
             data = json.loads(resp.read())
-        return data["choices"][0]["message"]["content"].strip()
+        return _msg_text(data)
 
     def _ask_openrouter_vision(self, system, prompt, png_bytes):
         """Vision call (separate model id, image attached)."""
@@ -232,7 +241,7 @@ class Brain:
         )
         with urllib.request.urlopen(req, timeout=90) as resp:
             data = json.loads(resp.read())
-        return data["choices"][0]["message"]["content"].strip()
+        return _msg_text(data)
 
     def stream_answer(self, question, recent_transcript, kb_hits, segment_hits,
                       summaries=None):
@@ -350,7 +359,7 @@ class Brain:
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read())
-        return data["choices"][0]["message"]["content"].strip()
+        return _msg_text(data)
 
     def act(self, text, agent, kb, requester="operator", context=""):
         """Drive the computer / memory / conversation with the control model.
@@ -365,6 +374,7 @@ class Brain:
                 {"role": "user", "content": text}]
         say_final = ""
         cancelled = False
+        empties = 0
         self._cancel.clear()
         for step in range(10):
             if self._cancel.is_set():
@@ -374,6 +384,12 @@ class Brain:
             if self._cancel.is_set():
                 cancelled = True
                 break
+            if not raw.strip():          # empty model reply: retry once
+                empties += 1
+                if empties > 1:
+                    say_final = "Sorry, my model did not give me an answer."
+                    break
+                continue
             op = self._extract_json(raw)
             if not isinstance(op, dict) or "op" not in op:
                 say_final = raw.strip()[:600]
